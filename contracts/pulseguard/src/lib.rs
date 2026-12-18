@@ -7,14 +7,24 @@ pub mod types;
 #[cfg(test)]
 mod test;
 
-use soroban_sdk::{contract, contractevent, contractimpl, Address, Env, Symbol, Vec};
+use soroban_sdk::{
+    contract, contractevent, contractimpl, contractmeta, Address, BytesN, ContractExecutable, Env,
+    Symbol, Vec, I256,
+};
 
 use crate::adapters::read_source;
 use crate::math::evaluate_readings;
 use crate::types::{
-    Asset, AssetConfig, AssetPolicy, DataKey, GuardedQuote, OracleSource, PriceData, PulseError,
-    SourceReading, SourceStatus,
+    Asset, AssetConfig, AssetPolicy, AttackOverride, DataKey, GuardedQuote, OracleSource,
+    PriceData, PulseError, SourceReading, SourceStatus,
 };
+
+contractmeta!(key = "version", val = "0.2.0");
+contractmeta!(
+    key = "source_repo",
+    val = "https://github.com/NunaLabsDev/pulseguard"
+);
+contractmeta!(key = "standard", val = "SEP-40");
 
 /// Maximum upstream oracles allowed per asset (keeps invocation budget bounded and predictable).
 pub const MAX_SOURCES_PER_ASSET: u32 = 8;
@@ -206,6 +216,9 @@ impl PulseGuardContract {
             return Err(PulseError::AssetNotFound);
         }
         env.storage().persistent().remove(&key);
+        env.storage()
+            .persistent()
+            .remove(&DataKey::PriceHistory(asset.clone()));
         let list: Vec<Asset> = env
             .storage()
             .persistent()
@@ -237,6 +250,19 @@ impl PulseGuardContract {
     pub fn transfer_admin(env: Env, new_admin: Address) -> Result<(), PulseError> {
         require_admin(&env)?;
         env.storage().instance().set(&DataKey::Admin, &new_admin);
+        Ok(())
+    }
+
+    /// Returns the PulseGuard contract version.
+    pub fn version(_env: Env) -> u32 {
+        2
+    }
+
+    /// Upgrades the contract WASM in place (SEP-40 stable contract address requirement).
+    pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) -> Result<(), PulseError> {
+        require_admin(&env)?;
+        env.deployer()
+            .update_current_contract(ContractExecutable::Wasm(new_wasm_hash));
         Ok(())
     }
 
@@ -305,10 +331,15 @@ impl PulseGuardContract {
         })
     }
 
-    /// SEP-40 `price`: returns the closest recorded guarded snapshot at or before `timestamp`,
-    /// or live `lastprice` if requesting the current ledger window.
+    /// SEP-40 `price`: returns the closest recorded guarded snapshot at or before `timestamp`
+    /// within `max_staleness_secs`, failing closed (`None`) if paused, delisted, or tripped.
     pub fn price(env: Env, asset: Asset, timestamp: u64) -> Option<PriceData> {
         if Self::is_paused(env.clone()) {
+            return None;
+        }
+        let cfg = read_asset_config(&env, &asset).ok()?;
+        let live = Self::guarded_quote(env.clone(), asset.clone()).ok()?;
+        if live.circuit_open || live.price <= 0 {
             return None;
         }
         let history_key = DataKey::PriceHistory(asset.clone());
@@ -322,7 +353,9 @@ impl PulseGuardContract {
                 .extend_ttl(&history_key, TTL_THRESHOLD, TTL_EXTEND_TO);
             let mut best: Option<PriceData> = None;
             for rec in history.iter() {
-                if rec.timestamp <= timestamp {
+                if rec.timestamp <= timestamp
+                    && timestamp.saturating_sub(rec.timestamp) <= cfg.policy.max_staleness_secs
+                {
                     best = Some(rec);
                 }
             }
@@ -333,14 +366,24 @@ impl PulseGuardContract {
         let now = env.ledger().timestamp();
         let res = Self::resolution(env.clone()) as u64;
         if now.saturating_sub(timestamp) <= res {
-            return Self::lastprice(env, asset);
+            return Some(PriceData {
+                price: live.price,
+                timestamp: live.timestamp,
+            });
         }
         None
     }
 
-    /// SEP-40 `prices`: returns up to `records` most recent recorded guarded snapshots.
+    /// SEP-40 `prices`: returns up to `records` most recent recorded guarded snapshots in
+    /// newest-first order (matching Reflector / Blend v2 TWAP consumers). Fails closed (`None`)
+    /// if paused, delisted, or live circuit breaker is open.
     pub fn prices(env: Env, asset: Asset, records: u32) -> Option<Vec<PriceData>> {
         if records == 0 || Self::is_paused(env.clone()) {
+            return None;
+        }
+        let _cfg = read_asset_config(&env, &asset).ok()?;
+        let live = Self::guarded_quote(env.clone(), asset.clone()).ok()?;
+        if live.circuit_open || live.price <= 0 {
             return None;
         }
         let history_key = DataKey::PriceHistory(asset.clone());
@@ -357,7 +400,7 @@ impl PulseGuardContract {
                 let take = if records < len { records } else { len };
                 let start = len - take;
                 let mut out: Vec<PriceData> = Vec::new(&env);
-                for i in start..len {
+                for i in (start..len).rev() {
                     if let Some(item) = history.get(i) {
                         out.push_back(item);
                     }
@@ -365,10 +408,50 @@ impl PulseGuardContract {
                 return Some(out);
             }
         }
-        Self::lastprice(env.clone(), asset).map(|pd| {
-            let mut out = Vec::new(&env);
-            out.push_back(pd);
-            out
+        let mut out = Vec::new(&env);
+        out.push_back(PriceData {
+            price: live.price,
+            timestamp: live.timestamp,
+        });
+        Some(out)
+    }
+
+    /// Reflector SEP-40 extension `twap`: time-weighted average over up to `records` recent
+    /// guarded snapshots (fails closed with `None` if paused, delisted, or circuit open).
+    pub fn twap(env: Env, asset: Asset, records: u32) -> Option<i128> {
+        let items = Self::prices(env, asset, records)?;
+        let count = items.len();
+        if count == 0 {
+            return None;
+        }
+        let mut sum: i128 = 0;
+        for rec in items.iter() {
+            sum = sum.checked_add(rec.price)?;
+        }
+        sum.checked_div(count as i128)
+    }
+
+    /// Reflector SEP-40 extension `x_last_price`: cross-rate price of `base_asset` denominated
+    /// in `quote_asset` at the contract's `decimals()`, using checked 256-bit arithmetic.
+    pub fn x_last_price(env: Env, base_asset: Asset, quote_asset: Asset) -> Option<PriceData> {
+        let b = Self::lastprice(env.clone(), base_asset)?;
+        let q = Self::lastprice(env.clone(), quote_asset)?;
+        if b.price <= 0 || q.price <= 0 {
+            return None;
+        }
+        let scale = 10i128.checked_pow(Self::decimals(env.clone()))?;
+        let rate = I256::from_i128(&env, b.price)
+            .mul(&I256::from_i128(&env, scale))
+            .div(&I256::from_i128(&env, q.price))
+            .to_i128()?;
+        let timestamp = if b.timestamp < q.timestamp {
+            b.timestamp
+        } else {
+            q.timestamp
+        };
+        Some(PriceData {
+            price: rate,
+            timestamp,
         })
     }
 
@@ -421,16 +504,30 @@ impl PulseGuardContract {
             price: quote.price,
             timestamp: quote.timestamp,
         };
-        if history.len() >= MAX_HISTORY_RECORDS {
-            let mut trimmed: Vec<PriceData> = Vec::new(&env);
-            for i in 1..history.len() {
-                if let Some(item) = history.get(i) {
-                    trimmed.push_back(item);
+        let resolution = Self::resolution(env.clone()) as u64;
+        let len = history.len();
+        let same_or_older_bucket = if len > 0 {
+            history
+                .get(len - 1)
+                .map(|last| last.timestamp / resolution >= pd.timestamp / resolution)
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        if same_or_older_bucket {
+            history.set(len - 1, pd);
+        } else {
+            if len >= MAX_HISTORY_RECORDS {
+                let mut trimmed: Vec<PriceData> = Vec::new(&env);
+                for i in 1..len {
+                    if let Some(item) = history.get(i) {
+                        trimmed.push_back(item);
+                    }
                 }
+                history = trimmed;
             }
-            history = trimmed;
+            history.push_back(pd);
         }
-        history.push_back(pd);
         env.storage().persistent().set(&history_key, &history);
         env.storage()
             .persistent()
@@ -474,6 +571,47 @@ impl PulseGuardContract {
                 r.normalized_price = spoofed_price;
                 r.timestamp = now.saturating_sub(spoofed_age_secs);
                 r.status = SourceStatus::Healthy;
+            }
+            modified.push_back(r);
+        }
+        Ok(evaluate_readings(
+            &env,
+            modified,
+            now,
+            &cfg.policy,
+            out_decimals,
+        ))
+    }
+
+    /// Pure read-only multi-oracle attack simulator: injects multiple spoofed prices or
+    /// staleness overrides in a single call (e.g. simulating a 2-oracle quorum loss) without
+    /// mutating state.
+    pub fn simulate_multi_attack(
+        env: Env,
+        asset: Asset,
+        overrides: Vec<AttackOverride>,
+    ) -> Result<GuardedQuote, PulseError> {
+        let cfg = read_asset_config(&env, &asset)?;
+        let src_len = cfg.sources.len();
+        for ov in overrides.iter() {
+            if ov.source_idx >= src_len {
+                return Err(PulseError::InvalidSourceIndex);
+            }
+        }
+        let out_decimals = Self::decimals(env.clone());
+        let live_readings = fetch_all_readings(&env, &cfg, out_decimals);
+        let now = env.ledger().timestamp();
+
+        let mut modified: Vec<SourceReading> = Vec::new(&env);
+        for i in 0..live_readings.len() {
+            let mut r = live_readings.get(i).unwrap();
+            for ov in overrides.iter() {
+                if ov.source_idx == i {
+                    r.raw_price = ov.spoofed_price;
+                    r.normalized_price = ov.spoofed_price;
+                    r.timestamp = now.saturating_sub(ov.spoofed_age_secs);
+                    r.status = SourceStatus::Healthy;
+                }
             }
             modified.push_back(r);
         }

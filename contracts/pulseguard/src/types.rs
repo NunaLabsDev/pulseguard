@@ -105,6 +105,15 @@ pub struct GuardedQuote {
     pub readings: Vec<SourceReading>,
 }
 
+/// Override specification for multi-oracle attack simulations (`simulate_multi_attack`).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AttackOverride {
+    pub source_idx: u32,
+    pub spoofed_price: i128,
+    pub spoofed_age_secs: u64,
+}
+
 /// Typed storage keys (Persistent for per-asset configs & history, Instance for singleton settings).
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]

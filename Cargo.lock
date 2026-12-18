@@ -1481,9 +1481,17 @@ dependencies = [
 
 [[package]]
 name = "pulseguard"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proptest",
+ "soroban-sdk",
+]
+
+[[package]]
+name = "pulseguard-lending-demo"
+version = "0.2.0"
+dependencies = [
+ "pulseguard",
  "soroban-sdk",
 ]
 

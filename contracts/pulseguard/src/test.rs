@@ -10,7 +10,8 @@ use soroban_sdk::{
 use crate::adapters::{ChainlinkRound, RedStonePriceData};
 use crate::math::{evaluate_readings, normalize_timestamp_secs, scale_price};
 use crate::types::{
-    Asset, AssetPolicy, OracleSource, PriceData, SourceKind, SourceReading, SourceStatus,
+    Asset, AssetPolicy, AttackOverride, OracleSource, PriceData, SourceKind, SourceReading,
+    SourceStatus,
 };
 use crate::{PulseGuardContract, PulseGuardContractClient};
 
@@ -372,6 +373,167 @@ fn record_quote_persists_bounded_history_for_sep40_prices() {
         .price(&btc, &1_797_631_000u64)
         .expect("historical match");
     assert_eq!(at_ts.price, q.price);
+}
+
+#[test]
+fn twap_bucket_dedup_newest_first_and_fail_closed_history() {
+    let env = Env::default();
+    let (client, _admin, cl_id, rs_id, rf_id, btc_id) = setup_tri_oracle(&env);
+    let btc = Asset::Other(symbol_short!("BTC"));
+
+    // 30 rapid calls within the same 300s resolution bucket must deduplicate to 1 slot.
+    for _ in 0..30 {
+        client.record_quote(&btc);
+    }
+    assert_eq!(client.prices(&btc, &24u32).unwrap().len(), 1);
+
+    // Advance into a second resolution bucket with a higher price.
+    let ts2 = 1_797_631_300u64;
+    env.ledger().with_mut(|l| {
+        l.timestamp = ts2;
+    });
+    MockChainlinkProxyClient::new(&env, &cl_id).set_round(&btc_id, &4_600_000_000_000i128, &ts2);
+    MockRedStoneMultiClient::new(&env, &rs_id).set_feed(
+        &String::from_str(&env, "BTC"),
+        &4_600_000_000_000u128,
+        &(ts2 * 1_000),
+    );
+    MockReflectorSep40Client::new(&env, &rf_id).set_price(
+        &btc,
+        &4_600_000_000_000_000_000i128,
+        &ts2,
+    );
+    client.record_quote(&btc);
+
+    let hist = client.prices(&btc, &2u32).unwrap();
+    assert_eq!(hist.len(), 2);
+    // Newest-first ordering: index 0 is the newer ts2 price.
+    assert!(hist.get(0).unwrap().timestamp >= hist.get(1).unwrap().timestamp);
+    assert_eq!(hist.get(0).unwrap().price, 4_600_000_000_000_000_000i128);
+    let twap = client.twap(&btc, &2u32).unwrap();
+    assert!(twap > 4_550_000_000_000_000_000i128 && twap < 4_600_000_000_000_000_000i128);
+
+    // Pause -> price(), prices(), and twap() all fail closed (None).
+    env.mock_all_auths();
+    client.set_paused(&true);
+    assert_eq!(client.price(&btc, &ts2), None);
+    assert_eq!(client.prices(&btc, &2u32), None);
+    assert_eq!(client.twap(&btc, &2u32), None);
+
+    // Unpause, then remove_asset clears PriceHistory as well.
+    client.set_paused(&false);
+    client.remove_asset(&btc);
+    assert_eq!(client.price(&btc, &ts2), None);
+    assert_eq!(client.prices(&btc, &2u32), None);
+}
+
+#[test]
+fn x_last_price_stellar_sac_multi_attack_and_depeg() {
+    let env = Env::default();
+    let (client, _admin, cl_id, rs_id, rf_id, btc_id) = setup_tri_oracle(&env);
+    let now = env.ledger().timestamp();
+
+    // Register Blend v2-style Asset::Stellar(USDC_SAC) with [$0.90, $1.10] hard bounds
+    let usdc_sac = Address::generate(&env);
+    let usdc_asset = Asset::Stellar(usdc_sac);
+    MockChainlinkProxyClient::new(&env, &cl_id).set_round(&btc_id, &4_500_000_000_000i128, &now);
+    MockRedStoneMultiClient::new(&env, &rs_id).set_feed(
+        &String::from_str(&env, "BTC"),
+        &4_500_000_000_000u128,
+        &(now * 1_000),
+    );
+    MockReflectorSep40Client::new(&env, &rf_id).set_price(
+        &Asset::Other(symbol_short!("BTC")),
+        &4_500_000_000_000_000_000i128,
+        &now,
+    );
+    MockRedStoneMultiClient::new(&env, &rs_id).set_feed(
+        &String::from_str(&env, "USDC"),
+        &100_000_000u128,
+        &(now * 1_000),
+    );
+    MockReflectorSep40Client::new(&env, &rf_id).set_price(
+        &Asset::Other(symbol_short!("USDC")),
+        &100_000_000_000_000i128,
+        &now,
+    );
+    let sources = vec![
+        &env,
+        OracleSource {
+            contract: rs_id.clone(),
+            kind: SourceKind::RedStoneMulti(String::from_str(&env, "USDC")),
+            source_decimals: 8,
+            label: symbol_short!("RS1"),
+        },
+        OracleSource {
+            contract: rs_id,
+            kind: SourceKind::RedStoneMulti(String::from_str(&env, "USDC")),
+            source_decimals: 8,
+            label: symbol_short!("RS2"),
+        },
+        OracleSource {
+            contract: rf_id,
+            kind: SourceKind::Sep40(Asset::Other(symbol_short!("USDC"))),
+            source_decimals: 14,
+            label: symbol_short!("REFL"),
+        },
+    ];
+    let policy = AssetPolicy {
+        max_staleness_secs: 600,
+        max_deviation_bps: 200,
+        min_quorum: 2,
+        min_price: 90_000_000_000_000,
+        max_price: 110_000_000_000_000,
+    };
+    env.mock_all_auths();
+    client.register_asset(&usdc_asset, &sources, &policy);
+
+    let x_rate = client
+        .x_last_price(&Asset::Other(symbol_short!("BTC")), &usdc_asset)
+        .expect("cross-rate");
+    assert_eq!(x_rate.price, 4_500_000_000_000_000_000i128);
+
+    // 2-oracle quorum loss simulation trips circuit breaker
+    let multi = client.simulate_multi_attack(
+        &usdc_asset,
+        &vec![
+            &env,
+            AttackOverride {
+                source_idx: 0,
+                spoofed_price: 50_000_000_000_000, // $0.50 depeg -> OutOfBounds
+                spoofed_age_secs: 5,
+            },
+            AttackOverride {
+                source_idx: 1,
+                spoofed_price: 10_000_000_000_000_000, // $100 -> OutOfBounds
+                spoofed_age_secs: 5,
+            },
+        ],
+    );
+    assert!(multi.circuit_open);
+    assert_eq!(
+        multi.readings.get(0).unwrap().status,
+        SourceStatus::OutOfBounds
+    );
+    assert_eq!(
+        multi.readings.get(1).unwrap().status,
+        SourceStatus::OutOfBounds
+    );
+}
+
+#[test]
+#[should_panic]
+fn upgrade_requires_admin_auth() {
+    let env = Env::default();
+    let (client, _admin, _cl, _rs, _rf, _id) = setup_tri_oracle(&env);
+    client.upgrade(&BytesN::from_array(&env, &[0u8; 32]));
+}
+
+#[test]
+fn version_is_two() {
+    let env = Env::default();
+    let (client, _admin, _cl, _rs, _rf, _id) = setup_tri_oracle(&env);
+    assert_eq!(client.version(), 2);
 }
 
 // -----------------------------------------------------------------------------

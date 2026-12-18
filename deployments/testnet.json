@@ -1,10 +1,13 @@
 {
   "network": "testnet",
+  "version": "0.2.0",
   "network_passphrase": "Test SDF Network ; September 2015",
   "rpc_url": "https://soroban-testnet.stellar.org",
-  "contract_id": "CBLBJRJKVTLFE66HZUKJJTVES37SMKS3MG3JMWCVVKTQYVUHOKIYFL7K",
+  "contract_id": "CCBD6OXCNZ7UGRG2PA6UDTK2GXT64FUTGLBGPR3TIPE4KL3RVOOFLOX5",
+  "lending_demo_contract_id": "CAKMRRH3KLGKG2BGRVJRO4YRG364ZAUJRPMVOW5PZ3CASIU47N4AYAJR",
   "live_dashboard_url": "https://pulseguard.pages.dev",
-  "wasm_sha256": "dfa3651a1927800c2cc1ca0565b3572ae77d61c59e4ec066047e3d9a1af5c9bd",
+  "wasm_sha256": "a26ef561861d1206e54d17c0f09033825c6b0bb02ca4b3f35b1eeaeaa6ad44b7",
+  "lending_demo_wasm_sha256": "4f8c859bea17b0a4449fd34db1b47997fe5329b9bade59884f9a116f63f8a5f3",
   "admin": "GAQF3C6L6OLE6FH5VGVSKHL6Q63YOK6SIOIJEDFHQ37YYBBSJWG62OBJ",
   "decimals": 14,
   "resolution": 300,
@@ -13,15 +16,9 @@
     "redstone_multi": "CBIHT4HVRIT5OMVLSXZ44J2ZAXYBDDGOSCN3LTN2DOC6SWHDS5IP6BK3",
     "reflector_external": "CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63"
   },
-  "assets": ["BTC", "ETH", "XLM", "USDC"],
-  "verified_txs": {
-    "register_btc": "32ba207d6a40876025ea03340bc5b403f22ac8a64706bcf9247c783a6e1ff7fd",
-    "register_eth": "21cf6eac1a53924063ea1764a4244db80e2135f7c6ba1ce0cf1b02d6d954db7e",
-    "register_xlm": "9370ac6e2122728a9c326f8c4770c22ecede45165acf688e478cd99b98f987c8",
-    "register_usdc": "5af4bd5a1ff9abc3661560048263eb4251ef36e2d37fc68cf8fd32311a559646",
-    "record_quote_btc": "bd779c4792be7002013929e40316f3990712440752c34062471f73f7647dc511",
-    "record_quote_eth": "78bced97a9e18424c50372bceda998fc1f95fecb1d731c9cba8ac5f1aa8e1882",
-    "record_quote_xlm": "699d3ebde224f00192092996db48867fac53b7adfb23462cad18d363b37d44c0",
-    "record_quote_usdc": "6eb64f47860cbb974e19a367c9951ba449d58c8890a04ab430a91a2815302343"
-  }
+  "stellar_sac_assets": {
+    "XLM": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+    "USDC": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA"
+  },
+  "assets": ["BTC", "ETH", "XLM", "USDC", "Stellar(XLM_SAC)", "Stellar(USDC_SAC)"]
 }

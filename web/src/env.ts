@@ -4,6 +4,7 @@ const EnvSchema = z.object({
   VITE_RPC_URL: z.string().url(),
   VITE_NETWORK_PASSPHRASE: z.string().min(10),
   VITE_CONTRACT_ID: z.string().regex(/^C[A-Z2-7]{55}$/, "Must be a valid Soroban C... contract ID"),
+  VITE_LENDING_DEMO_CONTRACT_ID: z.string().regex(/^C[A-Z2-7]{55}$/, "Must be a valid Soroban C... contract ID"),
   VITE_SIM_SOURCE: z.string().regex(/^G[A-Z2-7]{55}$/, "Must be a valid Stellar G... public key"),
 });
 
@@ -14,6 +15,7 @@ export function loadEnv(): AppEnv {
     VITE_RPC_URL: import.meta.env.VITE_RPC_URL,
     VITE_NETWORK_PASSPHRASE: import.meta.env.VITE_NETWORK_PASSPHRASE,
     VITE_CONTRACT_ID: import.meta.env.VITE_CONTRACT_ID,
+    VITE_LENDING_DEMO_CONTRACT_ID: import.meta.env.VITE_LENDING_DEMO_CONTRACT_ID,
     VITE_SIM_SOURCE: import.meta.env.VITE_SIM_SOURCE,
   });
 }

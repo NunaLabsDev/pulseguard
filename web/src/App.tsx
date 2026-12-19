@@ -61,9 +61,11 @@ export function App() {
     setLoading(true);
     setError(null);
     try {
-      const [quoteRes, policyRes, xRate, sacUsdc, sacXlm, lendingCmp] = await Promise.all([
+      const [quoteRes, policyRes] = await Promise.all([
         Promise.all(ASSETS.map((a) => fetchGuardedQuote(env, a))),
         Promise.all(ASSETS.map((a) => fetchAssetPolicy(env, a).then((p) => [a, p] as const))),
+      ]);
+      const [xRateRes, sacUsdcRes, sacXlmRes, lendingRes] = await Promise.allSettled([
         fetchCrossRateBtcXlm(env),
         fetchStellarSacLastPrice(env, USDC_SAC_TESTNET),
         fetchStellarSacLastPrice(env, XLM_SAC_TESTNET),
@@ -81,10 +83,10 @@ export function App() {
 
       setQuotes(nextQuotes);
       setPolicies(nextPolicies);
-      setXRateBtcXlm(xRate);
-      setSacUsdcPrice(sacUsdc);
-      setSacXlmPrice(sacXlm);
-      setYieldBloxDemo(lendingCmp);
+      setXRateBtcXlm(xRateRes.status === "fulfilled" ? xRateRes.value : null);
+      setSacUsdcPrice(sacUsdcRes.status === "fulfilled" ? sacUsdcRes.value : null);
+      setSacXlmPrice(sacXlmRes.status === "fulfilled" ? sacXlmRes.value : null);
+      setYieldBloxDemo(lendingRes.status === "fulfilled" ? lendingRes.value : null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to query Stellar Testnet RPC");
     } finally {
@@ -105,8 +107,10 @@ export function App() {
     try {
       if (mode === "depeg") {
         setSelectedAsset("USDC");
-        const res = await simulateAttackOnChain(env, "USDC", attackTargetIdx, USDC_HALF_DOLLAR_14, 5);
-        setSimLabel("USDC $0.50 Depeg Crash (vs $0.90 hard floor)");
+        const usdcSources = quotes.USDC?.readings.length ?? 0;
+        const clampedIdx = Math.min(attackTargetIdx, Math.max(0, usdcSources - 1));
+        const res = await simulateAttackOnChain(env, "USDC", clampedIdx, USDC_HALF_DOLLAR_14, 5);
+        setSimLabel(`USDC $0.50 Depeg Crash (Source ${clampedIdx} vs $0.90 hard floor)`);
         setSimResult(res);
         return;
       }
@@ -114,6 +118,7 @@ export function App() {
       const targetQuote = quotes[selectedAsset];
       if (!targetQuote) return;
       const base = targetQuote.price > 0n ? targetQuote.price : 100_000_000_000_000n;
+      const clampedIdx = Math.min(attackTargetIdx, Math.max(0, targetQuote.readings.length - 1));
 
       if (mode === "multi") {
         const res = await simulateMultiAttackOnChain(env, selectedAsset, [
@@ -131,14 +136,14 @@ export function App() {
       const res = await simulateAttackOnChain(
         env,
         selectedAsset,
-        attackTargetIdx,
+        clampedIdx,
         spoofedPrice,
         spoofedAge,
       );
       setSimLabel(
         mode === "spike"
-          ? `${mult}× Single-Oracle Spike (Source ${attackTargetIdx})`
-          : `Stale Feed Freeze (Source ${attackTargetIdx}, age 999,999s)`,
+          ? `${mult}× Single-Oracle Spike (Source ${clampedIdx})`
+          : `Stale Feed Freeze (Source ${clampedIdx}, age 999,999s)`,
       );
       setSimResult(res);
     } catch (e) {

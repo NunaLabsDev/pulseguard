@@ -29,7 +29,7 @@
 | :--- | :--- |
 | **Network** | Stellar Testnet (`Test SDF Network ; September 2015`, Protocol 30 "Bell") |
 | **PulseGuard v0.2.0 Contract ID** | `CCBD6OXCNZ7UGRG2PA6UDTK2GXT64FUTGLBGPR3TIPE4KL3RVOOFLOX5` |
-| **WASM SHA-256** | `a26ef561861d1206e54d17c0f09033825c6b0bb02ca4b3f35b1eeaeaa6ad44b7` (`33,970 B`, `soroban-sdk 30.0.0`) |
+| **WASM SHA-256** | `e6af9138f00f3e5800d9b53c3593cfc3cbd2860f743b82e78f7cea3d39215f5e` (`33,989 B`, `soroban-sdk 30.0.0`, upgraded in-place [`d118cd28...4af1`](https://stellar.expert/explorer/testnet/tx/d118cd287e81bcfb1da093987ead39a2386326c50b4952921a1d652446ee4af1)) |
 | **GuardedLendingConsumer Demo** | `CAKMRRH3KLGKG2BGRVJRO4YRG364ZAUJRPMVOW5PZ3CASIU47N4AYAJR` (WASM `4f8c859b...a5f3`, `7,301 B`) |
 | **Upstream: Chainlink Proxy (18-dec)** | `CBUF6IADAWPWIDWRTHJNINKXHG2UTIQ6TU2F2HRAXWAI7OT3KJPKK6O4` |
 | **Upstream: RedStone Multi-Feed** | `CBIHT4HVRIT5OMVLSXZ44J2ZAXYBDDGOSCN3LTN2DOC6SWHDS5IP6BK3` |

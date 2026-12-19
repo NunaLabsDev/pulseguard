@@ -536,6 +536,59 @@ fn version_is_two() {
     assert_eq!(client.version(), 2);
 }
 
+#[test]
+fn record_quote_never_regresses_history_timestamp() {
+    let env = Env::default();
+    let (client, _admin, cl_id, rs_id, rf_id, btc_id) = setup_tri_oracle(&env);
+    let btc = Asset::Other(symbol_short!("BTC"));
+
+    // Record newer quote first (ts = 1_797_631_200, bucket 1_797_631_200 / 300).
+    let ts_newer = 1_797_631_200u64;
+    env.ledger().with_mut(|l| {
+        l.timestamp = ts_newer;
+    });
+    MockChainlinkProxyClient::new(&env, &cl_id).set_round(
+        &btc_id,
+        &4_700_000_000_000i128,
+        &ts_newer,
+    );
+    MockRedStoneMultiClient::new(&env, &rs_id).set_feed(
+        &String::from_str(&env, "BTC"),
+        &4_700_000_000_000u128,
+        &(ts_newer * 1_000),
+    );
+    MockReflectorSep40Client::new(&env, &rf_id).set_price(
+        &btc,
+        &4_700_000_000_000_000_000i128,
+        &ts_newer,
+    );
+    client.record_quote(&btc);
+
+    // Feed an older timestamp within the same/earlier bucket -> must NOT overwrite newer record.
+    let ts_older = 1_797_631_100u64;
+    MockChainlinkProxyClient::new(&env, &cl_id).set_round(
+        &btc_id,
+        &4_400_000_000_000i128,
+        &ts_older,
+    );
+    MockRedStoneMultiClient::new(&env, &rs_id).set_feed(
+        &String::from_str(&env, "BTC"),
+        &4_400_000_000_000u128,
+        &(ts_older * 1_000),
+    );
+    MockReflectorSep40Client::new(&env, &rf_id).set_price(
+        &btc,
+        &4_400_000_000_000_000_000i128,
+        &ts_older,
+    );
+    client.record_quote(&btc);
+
+    let hist = client.prices(&btc, &5u32).expect("history present");
+    assert_eq!(hist.len(), 1);
+    assert_eq!(hist.get(0).unwrap().timestamp, ts_newer);
+    assert_eq!(hist.get(0).unwrap().price, 4_700_000_000_000_000_000i128);
+}
+
 // -----------------------------------------------------------------------------
 // Property / Fuzzing Tests (proptest) — Mathematical Invariants
 // -----------------------------------------------------------------------------

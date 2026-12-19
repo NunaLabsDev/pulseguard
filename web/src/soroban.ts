@@ -75,6 +75,17 @@ export function isTestnetEnv(env: AppEnv): boolean {
   return env.VITE_NETWORK_PASSPHRASE.includes("Test SDF");
 }
 
+const rpcServerCache = new Map<string, rpc.Server>();
+
+function getRpcServer(rpcUrl: string): rpc.Server {
+  let cached = rpcServerCache.get(rpcUrl);
+  if (!cached) {
+    cached = new rpc.Server(rpcUrl);
+    rpcServerCache.set(rpcUrl, cached);
+  }
+  return cached;
+}
+
 function buildAssetScVal(sym: AssetSymbol): xdr.ScVal {
   return xdr.ScVal.scvVec([
     xdr.ScVal.scvSymbol("Other"),
@@ -136,7 +147,7 @@ async function simulateRead(
   method: string,
   args: xdr.ScVal[],
 ): Promise<unknown> {
-  const server = new rpc.Server(env.VITE_RPC_URL);
+  const server = getRpcServer(env.VITE_RPC_URL);
   const contract = new Contract(contractId);
   const dummyAccount = new Account(env.VITE_SIM_SOURCE, "0");
 
@@ -299,7 +310,7 @@ export async function submitLiveRecordQuoteTestnet(
     throw new Error(`Friendbot funding failed (HTTP ${fundRes.status})`);
   }
 
-  const server = new rpc.Server(env.VITE_RPC_URL);
+  const server = getRpcServer(env.VITE_RPC_URL);
   const account = await server.getAccount(kp.publicKey());
   const contract = new Contract(env.VITE_CONTRACT_ID);
 

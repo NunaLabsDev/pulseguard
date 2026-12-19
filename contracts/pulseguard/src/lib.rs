@@ -355,6 +355,7 @@ impl PulseGuardContract {
             for rec in history.iter() {
                 if rec.timestamp <= timestamp
                     && timestamp.saturating_sub(rec.timestamp) <= cfg.policy.max_staleness_secs
+                    && best.as_ref().is_none_or(|b| rec.timestamp >= b.timestamp)
                 {
                     best = Some(rec);
                 }
@@ -515,7 +516,13 @@ impl PulseGuardContract {
             false
         };
         if same_or_older_bucket {
-            history.set(len - 1, pd);
+            let should_replace = history
+                .get(len - 1)
+                .map(|last| pd.timestamp >= last.timestamp)
+                .unwrap_or(true);
+            if should_replace {
+                history.set(len - 1, pd);
+            }
         } else {
             if len >= MAX_HISTORY_RECORDS {
                 let mut trimmed: Vec<PriceData> = Vec::new(&env);

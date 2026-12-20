@@ -50,7 +50,7 @@
 
 ---
 
-## How to Run (1-Command Judge Verification)
+## Verification & Local Development
 
 ### 1. Run All Rust Tests + Property Fuzzing (512 randomized cases) & Build WASMs
 ```bash

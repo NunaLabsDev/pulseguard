@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# One-command judge & developer verifier against the live Stellar Testnet deployment.
+# Read-only verifier against the live PulseGuard v0.2.0 deployment on Stellar Testnet.
 # Uses read-only simulation (--send=no) with strict Python assertions; zero secrets needed.
 
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"

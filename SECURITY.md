@@ -5,7 +5,7 @@ PulseGuard is a universal SEP-40 multi-oracle aggregator and fail-closed circuit
 ## Scope & Network Status
 
 - **Network:** **Stellar Testnet only** (`PulseGuard v0.2.0`: `CCBD6OXCNZ7UGRG2PA6UDTK2GXT64FUTGLBGPR3TIPE4KL3RVOOFLOX5`, `GuardedLendingConsumer`: `CAKMRRH3KLGKG2BGRVJRO4YRG364ZAUJRPMVOW5PZ3CASIU47N4AYAJR`).
-- **Audit Status:** Unaudited hackathon/engineering build — **do not rely on this deployment for Mainnet collateral** until an external audit, Certora Sunbeam WASM proofs, Mainnet staleness parameters (`180s–600s`), and multisig admin rotation are completed.
+- **Audit Status:** Unaudited Testnet engineering build — **do not rely on this deployment for Mainnet collateral** until an external audit, Certora Sunbeam WASM proofs, Mainnet staleness parameters (`180s–600s`), and multisig admin rotation are completed.
 
 ## Verified Security Invariants
 

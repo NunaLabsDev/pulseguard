@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["contracts/pulseguard", "contracts/lending-demo"]
+members = ["crates/pulseguard-math", "contracts/pulseguard", "contracts/lending-demo"]
 
 [profile.release]
 opt-level = "z"

@@ -26,8 +26,10 @@ contractmeta!(
 );
 contractmeta!(key = "standard", val = "SEP-40");
 
+use pulseguard_math::{should_overwrite_history_bucket, validate_policy_pure};
+
 /// Maximum upstream oracles allowed per asset (keeps invocation budget bounded and predictable).
-pub const MAX_SOURCES_PER_ASSET: u32 = 8;
+pub const MAX_SOURCES_PER_ASSET: u32 = pulseguard_math::MAX_SOURCES_PER_ASSET as u32;
 /// Maximum historical snapshots persisted per asset via `record_quote`.
 pub const MAX_HISTORY_RECORDS: u32 = 24;
 /// Persistent & Instance TTL hygiene thresholds (~14 days threshold, ~30 days extension at ~5s ledgers).
@@ -93,19 +95,14 @@ fn validate_policy(policy: &AssetPolicy, source_count: u32) -> Result<(), PulseE
     if source_count == 0 || source_count > MAX_SOURCES_PER_ASSET {
         return Err(PulseError::TooManySources);
     }
-    if policy.min_quorum == 0 || policy.min_quorum > source_count {
-        return Err(PulseError::InvalidConfig);
-    }
-    if policy.max_staleness_secs == 0
-        || policy.max_deviation_bps == 0
-        || policy.max_deviation_bps > 10_000
-    {
-        return Err(PulseError::InvalidConfig);
-    }
-    if policy.min_price < 0 || policy.max_price < 0 {
-        return Err(PulseError::InvalidConfig);
-    }
-    if policy.min_price > 0 && policy.max_price > 0 && policy.min_price >= policy.max_price {
+    if !validate_policy_pure(
+        source_count,
+        policy.min_quorum,
+        policy.max_staleness_secs,
+        policy.max_deviation_bps,
+        policy.min_price,
+        policy.max_price,
+    ) {
         return Err(PulseError::InvalidConfig);
     }
     Ok(())
@@ -518,7 +515,7 @@ impl PulseGuardContract {
         if same_or_older_bucket {
             let should_replace = history
                 .get(len - 1)
-                .map(|last| pd.timestamp >= last.timestamp)
+                .map(|last| should_overwrite_history_bucket(last.timestamp, pd.timestamp))
                 .unwrap_or(true);
             if should_replace {
                 history.set(len - 1, pd);

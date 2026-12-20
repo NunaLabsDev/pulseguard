@@ -62,7 +62,13 @@ cargo test --workspace
 stellar contract build --optimize
 ```
 
-### 2. Verify Live Tri-Oracle Quotes, Blend SAC Feeds & YieldBlox Defense (Zero Keys Needed)
+### 2. Run Machine-Checked Formal Verification (Kani + Z3 SMT)
+```bash
+./scripts/verify-formal.sh
+```
+Proves **7 bit-precise Kani harnesses** over `crates/pulseguard-math` (piecewise timestamp normalization over all `u64`, checked decimal scaling, `deviation_bps` identity/panic freedom, Knuth 0-1 sorting up to 4 sources, full-`i128` overflow-safe median bounds, `PriceHistory` timestamp monotonicity, and policy bounds) plus **4 unbounded Z3 SMT-LIB2 theorems** over $\mathbb{Z}$ (`formal/invariants.smt2`, also enforced in CI). *(Certora Sunbeam Soroban WASM verification is planned once a `CERTORAKEY` is provisioned for pre-Mainnet audit.)*
+
+### 3. Verify Live Tri-Oracle Quotes, Blend SAC Feeds & YieldBlox Defense (Zero Keys Needed)
 ```bash
 ./scripts/verify-live.sh
 ```
@@ -73,7 +79,7 @@ Runs read-only Testnet simulations (`--send=no`) with Python assertions checking
 - 100× single-oracle spike isolated (`circuit_open == false`, `Outlier`), 2-oracle quorum loss trips breaker (`circuit_open == true`), USDC `$0.50` depeg hits `OutOfBounds`.
 - Live `GuardedLendingConsumer.check_borrow_power` + `simulate_yieldblox_comparison` exploit prevention.
 
-### 3. Run the Web Dashboard Locally
+### 4. Run the Web Dashboard Locally
 ```bash
 cd web
 cp .env.example .env

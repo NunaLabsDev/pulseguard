@@ -1,0 +1,12 @@
+[package]
+name = "pulseguard-math"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+description = "Pure no_std arithmetic & safety core for PulseGuard SEP-40 oracle with Kani formal verification harnesses"
+
+[lib]
+crate-type = ["rlib"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

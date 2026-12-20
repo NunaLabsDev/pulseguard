@@ -9,6 +9,7 @@ description = "Universal SEP-40 Multi-Oracle Aggregator & CAP-88 Circuit Breaker
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+pulseguard-math = { path = "../../crates/pulseguard-math" }
 soroban-sdk = "=30.0.0"
 
 [dev-dependencies]

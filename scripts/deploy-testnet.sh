@@ -28,6 +28,7 @@ echo "Deployer/Admin Testnet Address: $ADMIN_ADDR"
 CHAINLINK_PROXY="CBUF6IADAWPWIDWRTHJNINKXHG2UTIQ6TU2F2HRAXWAI7OT3KJPKK6O4"
 REDSTONE_MULTI="CBIHT4HVRIT5OMVLSXZ44J2ZAXYBDDGOSCN3LTN2DOC6SWHDS5IP6BK3"
 REFLECTOR_EXT="CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63"
+REFLECTOR_FX="CCSSOHTBL3LEWUCBBEB5NJFC2OKFRC74OWEIJIZLRJBGAAU4VMU5NV4W"
 
 # Verified Stellar Testnet SAC Contracts (Blend v2 PoolOracle keys)
 XLM_SAC="CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
@@ -96,8 +97,22 @@ register_tri_asset '{"Other":"USDC"}' "USDC" "$CL_USDC" 86400 200 90000000000000
 register_tri_asset "{\"Stellar\":\"$XLM_SAC\"}"  "XLM"  "$CL_XLM"  86400 350 0 0
 register_tri_asset "{\"Stellar\":\"$USDC_SAC\"}" "USDC" "$CL_USDC" 86400 200 90000000000000 110000000000000
 
+# Register dual-oracle EURC/USD peg monitor (Reflector Crypto EURC vs Reflector FX EUR)
+echo "Registering EURC/USD dual-oracle peg feed (Reflector Crypto EURC + Reflector FX EUR)..."
+stellar contract invoke \
+  --id "$CONTRACT_ID" \
+  --source-account "$KEY_NAME" \
+  --network testnet \
+  -- register_asset \
+  --asset '{"Other":"EURC"}' \
+  --sources "[
+    {\"contract\":\"$REFLECTOR_EXT\",\"kind\":{\"Sep40\":{\"Other\":\"EURC\"}},\"source_decimals\":14,\"label\":\"REFL\"},
+    {\"contract\":\"$REFLECTOR_FX\",\"kind\":{\"Sep40\":{\"Other\":\"EUR\"}},\"source_decimals\":14,\"label\":\"REFLFX\"}
+  ]" \
+  --policy '{"max_staleness_secs":86400,"max_deviation_bps":200,"min_quorum":2,"min_price":"85000000000000","max_price":"135000000000000"}'
+
 echo "Recording live guarded quotes on-chain (emitting QuoteRecorded events)..."
-for asset_json in '{"Other":"BTC"}' '{"Other":"ETH"}' '{"Other":"XLM"}' '{"Other":"USDC"}' "{\"Stellar\":\"$XLM_SAC\"}" "{\"Stellar\":\"$USDC_SAC\"}"; do
+for asset_json in '{"Other":"BTC"}' '{"Other":"ETH"}' '{"Other":"XLM"}' '{"Other":"USDC"}' '{"Other":"EURC"}' "{\"Stellar\":\"$XLM_SAC\"}" "{\"Stellar\":\"$USDC_SAC\"}"; do
   stellar contract invoke \
     --id "$CONTRACT_ID" \
     --source-account "$KEY_NAME" \
@@ -144,13 +159,14 @@ cat > deployments/testnet.json <<EOF
   "upstream_oracles": {
     "chainlink_proxy": "$CHAINLINK_PROXY",
     "redstone_multi": "$REDSTONE_MULTI",
-    "reflector_external": "$REFLECTOR_EXT"
+    "reflector_external": "$REFLECTOR_EXT",
+    "reflector_fx": "$REFLECTOR_FX"
   },
   "stellar_sac_assets": {
     "XLM": "$XLM_SAC",
     "USDC": "$USDC_SAC"
   },
-  "assets": ["BTC", "ETH", "XLM", "USDC", "Stellar(XLM_SAC)", "Stellar(USDC_SAC)"]
+  "assets": ["BTC", "ETH", "XLM", "USDC", "EURC", "Stellar(XLM_SAC)", "Stellar(USDC_SAC)"]
 }
 EOF
 

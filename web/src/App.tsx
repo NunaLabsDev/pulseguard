@@ -1,61 +1,107 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { loadEnv } from "./env";
 import {
   type AssetPolicyView,
   type AssetSymbol,
+  type BorrowPowerView,
   type GuardedQuoteView,
+  PULSE_ATTACK_SPECS,
   type PriceDataView,
+  type PulseAttackId,
+  type PulseAttackResult,
   USDC_SAC_TESTNET,
   XLM_SAC_TESTNET,
   type YieldBloxComparisonView,
   fetchAssetPolicy,
+  fetchAssetTwap,
+  fetchBorrowPower,
   fetchCrossRateBtcXlm,
   fetchGuardedQuote,
   fetchStellarSacLastPrice,
   fetchYieldBloxComparison,
+  formatAgeCompact,
   formatFixedNumber,
   formatFixedPrice,
   isTestnetEnv,
+  runPulseGuardAttackSpec,
   simulateAttackOnChain,
-  simulateMultiAttackOnChain,
   submitLiveRecordQuoteTestnet,
 } from "./soroban";
 
-const ASSETS: AssetSymbol[] = ["BTC", "ETH", "XLM", "USDC"];
+type LabTab = "feeds" | "yieldblox" | "attacks";
+
+const ASSETS: AssetSymbol[] = ["BTC", "ETH", "XLM", "USDC", "EURC"];
 
 const SOURCE_NAMES: Record<string, string> = {
   CLINK: "Chainlink Proxy (18-dec)",
-  RSTONE: "RedStone Multi-Feed",
-  REFL: "Reflector SEP-40",
+  RSTONE: "RedStone Multi-Feed (ms)",
+  REFL: "Reflector SEP-40 (Crypto)",
+  REFLFX: "Reflector SEP-40 (Live FX)",
 };
 
-const DEMO_COLLATERAL_1M_USDC = 10_000_000_000_000n; // 1,000,000 USDC at 7 decimals
-const DEMO_SPOOFED_100_USD = 1_000_000_000_000_000_0n; // $100.00 at 14 decimals
-const USDC_HALF_DOLLAR_14 = 50_000_000_000_000n; // $0.50 at 14 decimals
+const COLLATERAL_PRESETS = [
+  { label: "$100K USDC", value: 1_000_000_000_000n },
+  { label: "$1M USDC", value: 10_000_000_000_000n },
+  { label: "$10M USDC", value: 100_000_000_000_000n },
+];
+
+const SPIKE_PRESETS = [
+  { label: "10× Spike ($10)", value: 1_000_000_000_000_000n },
+  { label: "100× Spike ($100)", value: 10_000_000_000_000_000n },
+  { label: "500× Spike ($500)", value: 50_000_000_000_000_000n },
+];
+
+const VERIFIED_QUOTES: Array<{ label: string; tx: string }> = [
+  { label: "BTC/USD", tx: "c92f2bc75e69efa282d99d239ae55eca123905bd518ac1f487661cbf744d3209" },
+  { label: "ETH/USD", tx: "02630955d59b10f10f944d89137316e3d002b2208ada84d2ceebf0610e393a6c" },
+  { label: "XLM/USD", tx: "971c3d634cb2a1392d0779a564cce87bdc1d1c6093732904d44d23de1047f426" },
+  { label: "USDC/USD", tx: "99c561122909752ab87327098c2f75950157c86c901a3ce8cbefeaa7f57f3058" },
+  { label: "EURC/USD (FX Peg)", tx: "b14d4398296256030ae5d8b4287281460b903a035698b2c5356f9216e7c15d28" },
+  { label: "Stellar(XLM SAC)", tx: "87e93cfa772ccd355249193462f2d6b7297d133b0f8d90baeaeb7e7dfa28e6fd" },
+  { label: "Stellar(USDC SAC)", tx: "589bb5b5ce641d2aae2c9d2bc051c910231d15cc1db79ea736ae5103bcde2eb8" },
+];
+
+function shortAddr(addr: string): string {
+  if (addr.length <= 16) return addr;
+  return `${addr.slice(0, 6)}...${addr.slice(-4)}`;
+}
 
 export function App() {
   const env = useMemo(() => loadEnv(), []);
   const testnet = useMemo(() => isTestnetEnv(env), [env]);
 
+  const [activeTab, setActiveTab] = useState<LabTab>("feeds");
   const [selectedAsset, setSelectedAsset] = useState<AssetSymbol>("BTC");
   const [quotes, setQuotes] = useState<Partial<Record<AssetSymbol, GuardedQuoteView>>>({});
   const [policies, setPolicies] = useState<Partial<Record<AssetSymbol, AssetPolicyView>>>({});
+  const [twaps, setTwaps] = useState<Partial<Record<AssetSymbol, bigint | null>>>({});
   const [xRateBtcXlm, setXRateBtcXlm] = useState<PriceDataView | null>(null);
   const [sacUsdcPrice, setSacUsdcPrice] = useState<PriceDataView | null>(null);
   const [sacXlmPrice, setSacXlmPrice] = useState<PriceDataView | null>(null);
+
+  const [collateral7, setCollateral7] = useState<bigint>(COLLATERAL_PRESETS[1].value);
+  const [spoofedPrice14, setSpoofedPrice14] = useState<bigint>(SPIKE_PRESETS[1].value);
+  const [borrowPower, setBorrowPower] = useState<BorrowPowerView | null>(null);
   const [yieldBloxDemo, setYieldBloxDemo] = useState<YieldBloxComparisonView | null>(null);
+  const [lendingLoading, setLendingLoading] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [simResult, setSimResult] = useState<GuardedQuoteView | null>(null);
-  const [simLabel, setSimLabel] = useState<string | null>(null);
-  const [simLoading, setSimLoading] = useState(false);
-  const [attackMultiplier, setAttackMultiplier] = useState("100");
-  const [attackTargetIdx, setAttackTargetIdx] = useState(2);
+  const [attackResults, setAttackResults] = useState<Partial<Record<PulseAttackId, PulseAttackResult>>>({});
+  const [attackRunning, setAttackRunning] = useState<Partial<Record<PulseAttackId, boolean>>>({});
+  const [runningAllAttacks, setRunningAllAttacks] = useState(false);
 
   const [recordLoading, setRecordLoading] = useState(false);
   const [recordTxHash, setRecordTxHash] = useState<string | null>(null);
+
+  // Collapsible developer custom simulator state
+  const [customTargetIdx, setCustomTargetIdx] = useState(0);
+  const [customMultiplier, setCustomMultiplier] = useState("100");
+  const [customSimLoading, setCustomSimLoading] = useState(false);
+  const [customSimResult, setCustomSimResult] = useState<GuardedQuoteView | null>(null);
+
+  const initialLoadDone = useRef(false);
 
   const refreshAll = useCallback(async () => {
     setLoading(true);
@@ -65,91 +111,120 @@ export function App() {
         Promise.all(ASSETS.map((a) => fetchGuardedQuote(env, a))),
         Promise.all(ASSETS.map((a) => fetchAssetPolicy(env, a).then((p) => [a, p] as const))),
       ]);
-      const [xRateRes, sacUsdcRes, sacXlmRes, lendingRes] = await Promise.allSettled([
-        fetchCrossRateBtcXlm(env),
-        fetchStellarSacLastPrice(env, USDC_SAC_TESTNET),
-        fetchStellarSacLastPrice(env, XLM_SAC_TESTNET),
-        fetchYieldBloxComparison(env, DEMO_COLLATERAL_1M_USDC, DEMO_SPOOFED_100_USD),
-      ]);
+      const [twapSettled, xRateRes, sacUsdcRes, sacXlmRes, bpRes, cmpRes] =
+        await Promise.allSettled([
+          Promise.all(ASSETS.map((a) => fetchAssetTwap(env, a, 5).then((v) => [a, v] as const))),
+          fetchCrossRateBtcXlm(env),
+          fetchStellarSacLastPrice(env, USDC_SAC_TESTNET),
+          fetchStellarSacLastPrice(env, XLM_SAC_TESTNET),
+          fetchBorrowPower(env, collateral7),
+          fetchYieldBloxComparison(env, collateral7, spoofedPrice14),
+        ]);
 
       const nextQuotes: Partial<Record<AssetSymbol, GuardedQuoteView>> = {};
-      for (const q of quoteRes) {
-        nextQuotes[q.asset] = q;
-      }
+      for (const q of quoteRes) nextQuotes[q.asset] = q;
       const nextPolicies: Partial<Record<AssetSymbol, AssetPolicyView>> = {};
-      for (const [sym, p] of policyRes) {
-        nextPolicies[sym] = p;
+      for (const [sym, p] of policyRes) nextPolicies[sym] = p;
+      const nextTwaps: Partial<Record<AssetSymbol, bigint | null>> = {};
+      if (twapSettled.status === "fulfilled") {
+        for (const [sym, v] of twapSettled.value) nextTwaps[sym] = v;
       }
 
       setQuotes(nextQuotes);
       setPolicies(nextPolicies);
+      setTwaps(nextTwaps);
       setXRateBtcXlm(xRateRes.status === "fulfilled" ? xRateRes.value : null);
       setSacUsdcPrice(sacUsdcRes.status === "fulfilled" ? sacUsdcRes.value : null);
       setSacXlmPrice(sacXlmRes.status === "fulfilled" ? sacXlmRes.value : null);
-      setYieldBloxDemo(lendingRes.status === "fulfilled" ? lendingRes.value : null);
+      if (bpRes.status === "fulfilled") setBorrowPower(bpRes.value);
+      if (cmpRes.status === "fulfilled") setYieldBloxDemo(cmpRes.value);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to query Stellar Testnet RPC");
     } finally {
       setLoading(false);
     }
-  }, [env]);
+  }, [env, collateral7, spoofedPrice14]);
 
   useEffect(() => {
-    void refreshAll();
+    if (!initialLoadDone.current) {
+      initialLoadDone.current = true;
+      void refreshAll();
+    }
   }, [refreshAll]);
 
   const activeQuote = quotes[selectedAsset];
   const activePolicy = policies[selectedAsset];
+  const activeTwap = twaps[selectedAsset];
 
-  async function runAttackSimulation(mode: "spike" | "stale" | "multi" | "depeg") {
-    setSimLoading(true);
+  useEffect(() => {
+    const maxIdx = Math.max(0, (activeQuote?.readings.length ?? 1) - 1);
+    if (customTargetIdx > maxIdx) setCustomTargetIdx(0);
+  }, [activeQuote, customTargetIdx]);
+
+  async function refreshYieldBlox(nextCollateral: bigint, nextSpike: bigint) {
+    setCollateral7(nextCollateral);
+    setSpoofedPrice14(nextSpike);
+    setLendingLoading(true);
     setError(null);
     try {
-      if (mode === "depeg") {
-        setSelectedAsset("USDC");
-        const usdcSources = quotes.USDC?.readings.length ?? 0;
-        const clampedIdx = Math.min(attackTargetIdx, Math.max(0, usdcSources - 1));
-        const res = await simulateAttackOnChain(env, "USDC", clampedIdx, USDC_HALF_DOLLAR_14, 5);
-        setSimLabel(`USDC $0.50 Depeg Crash (Source ${clampedIdx} vs $0.90 hard floor)`);
-        setSimResult(res);
-        return;
-      }
+      const [bp, cmp] = await Promise.all([
+        fetchBorrowPower(env, nextCollateral),
+        fetchYieldBloxComparison(env, nextCollateral, nextSpike),
+      ]);
+      setBorrowPower(bp);
+      setYieldBloxDemo(cmp);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "YieldBlox simulation failed");
+    } finally {
+      setLendingLoading(false);
+    }
+  }
 
-      const targetQuote = quotes[selectedAsset];
-      if (!targetQuote) return;
-      const base = targetQuote.price > 0n ? targetQuote.price : 100_000_000_000_000n;
-      const clampedIdx = Math.min(attackTargetIdx, Math.max(0, targetQuote.readings.length - 1));
-
-      if (mode === "multi") {
-        const res = await simulateMultiAttackOnChain(env, selectedAsset, [
-          { sourceIdx: 0, spoofedPrice14: base * 50n, spoofedAgeSecs: 5 },
-          { sourceIdx: 2, spoofedPrice14: base / 100n > 0n ? base / 100n : 1n, spoofedAgeSecs: 5 },
-        ]);
-        setSimLabel("2-Oracle Quorum Loss (Chainlink 50× + Reflector 0.01×)");
-        setSimResult(res);
-        return;
-      }
-
-      const mult = Math.max(1, Number.parseInt(attackMultiplier, 10) || 100);
-      const spoofedPrice = mode === "spike" ? base * BigInt(mult) : base;
-      const spoofedAge = mode === "stale" ? 999_999 : 5;
-      const res = await simulateAttackOnChain(
-        env,
-        selectedAsset,
-        clampedIdx,
-        spoofedPrice,
-        spoofedAge,
-      );
-      setSimLabel(
-        mode === "spike"
-          ? `${mult}× Single-Oracle Spike (Source ${clampedIdx})`
-          : `Stale Feed Freeze (Source ${clampedIdx}, age 999,999s)`,
-      );
-      setSimResult(res);
+  async function handleRunAttack(attackId: PulseAttackId) {
+    setAttackRunning((prev) => ({ ...prev, [attackId]: true }));
+    setError(null);
+    try {
+      const res = await runPulseGuardAttackSpec(env, attackId, quotes);
+      setAttackResults((prev) => ({ ...prev, [attackId]: res }));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Attack simulation failed");
     } finally {
-      setSimLoading(false);
+      setAttackRunning((prev) => ({ ...prev, [attackId]: false }));
+    }
+  }
+
+  async function handleRunAllAttacks() {
+    setRunningAllAttacks(true);
+    setError(null);
+    try {
+      for (const spec of PULSE_ATTACK_SPECS) {
+        setAttackRunning((prev) => ({ ...prev, [spec.id]: true }));
+        const res = await runPulseGuardAttackSpec(env, spec.id, quotes);
+        setAttackResults((prev) => ({ ...prev, [spec.id]: res }));
+        setAttackRunning((prev) => ({ ...prev, [spec.id]: false }));
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Attack suite failed");
+    } finally {
+      setRunningAllAttacks(false);
+    }
+  }
+
+  async function handleCustomSpike() {
+    if (!activeQuote) return;
+    setCustomSimLoading(true);
+    setError(null);
+    try {
+      const maxIdx = Math.max(0, activeQuote.readings.length - 1);
+      const safeIdx = Math.min(customTargetIdx, maxIdx);
+      const mult = Math.max(2, Number.parseInt(customMultiplier, 10) || 100);
+      const base = activeQuote.price > 0n ? activeQuote.price : 100_000_000_000_000n;
+      const res = await simulateAttackOnChain(env, selectedAsset, safeIdx, base * BigInt(mult), 5);
+      setCustomSimResult(res);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Custom simulation failed");
+    } finally {
+      setCustomSimLoading(false);
     }
   }
 
@@ -168,330 +243,489 @@ export function App() {
     }
   }
 
+  const passedAttacksCount = useMemo(
+    () => PULSE_ATTACK_SPECS.filter((s) => attackResults[s.id]?.passed).length,
+    [attackResults],
+  );
+
   return (
     <div className="shell">
       <header className="hero">
-        <div className="badge">STELLAR PROTOCOL 30 · v0.2.0 TESTNET LIVE · SEP-40 + BLEND v2 SAC</div>
-        <h1>PulseGuard</h1>
-        <p className="subtitle">
-          Universal SEP-40 Multi-Oracle Aggregator &amp; Fail-Closed Circuit Breaker unifying{" "}
-          <strong>Chainlink</strong>, <strong>RedStone</strong>, and <strong>Reflector</strong> on
-          Soroban. Supports Blend v2 <code>Asset::Stellar(SAC)</code> lookups, <code>twap</code>,{" "}
-          <code>x_last_price</code>, and upgradeable stable addresses — engineered to block
-          single-oracle exploits like the Feb 2026 $10.8M YieldBlox incident.
-        </p>
-        <div className="meta-row">
-          <a
-            className="pill-link"
-            href={`https://lab.stellar.org/r/testnet/contract/${env.VITE_CONTRACT_ID}`}
-            target="_blank"
-            rel="noreferrer"
-          >
-            Oracle: {env.VITE_CONTRACT_ID.slice(0, 10)}...{env.VITE_CONTRACT_ID.slice(-6)}
-          </a>
-          <a
-            className="pill-link"
-            href={`https://lab.stellar.org/r/testnet/contract/${env.VITE_LENDING_DEMO_CONTRACT_ID}`}
-            target="_blank"
-            rel="noreferrer"
-          >
-            Lending Demo: {env.VITE_LENDING_DEMO_CONTRACT_ID.slice(0, 8)}...{env.VITE_LENDING_DEMO_CONTRACT_ID.slice(-6)}
-          </a>
-          <button className="btn-secondary" onClick={() => void refreshAll()} disabled={loading}>
-            {loading ? "Querying Testnet..." : "Refresh Live Feeds"}
-          </button>
-          {testnet && (
-            <button
-              className="btn-primary"
-              onClick={() => void handleRecordLiveQuote()}
-              disabled={recordLoading}
-            >
-              {recordLoading ? "Submitting Tx..." : `Record Live ${selectedAsset} Quote (Testnet)`}
-            </button>
-          )}
+        <div className="hero-top">
+          <span className="status-pill">Live on Stellar Testnet · Protocol 30 · SEP-40</span>
         </div>
-        {recordTxHash && (
-          <div className="alert-ok">
-            Live <code>record_quote({selectedAsset})</code> confirmed on Stellar Testnet:{" "}
-            <a
-              className="inline-link"
-              href={`https://lab.stellar.org/r/testnet/tx/${recordTxHash}`}
-              target="_blank"
-              rel="noreferrer"
-            >
-              {recordTxHash.slice(0, 16)}...{recordTxHash.slice(-10)}
-            </a>
-          </div>
-        )}
+        <h1>PulseGuard</h1>
+        <p className="hero-lead">
+          One drop-in oracle firewall uniting <strong>Chainlink</strong>, <strong>RedStone</strong>,
+          and <strong>Reflector</strong> on Soroban. If a single feed spikes 100× or goes stale,
+          PulseGuard isolates it — or trips fail-closed to protect lending pools.
+        </p>
+
+        <div className="oracle-bar">
+          <span>
+            <strong>7 Live Feeds</strong> · Blend v2 SAC:{" "}
+            <span className="num">USDC {sacUsdcPrice ? formatFixedPrice(sacUsdcPrice.price, 14) : "—"}</span>{" "}
+            ·{" "}
+            <span className="num">XLM {sacXlmPrice ? formatFixedPrice(sacXlmPrice.price, 14) : "—"}</span>{" "}
+            ·{" "}
+            <span className="num">
+              1 BTC = {xRateBtcXlm ? formatFixedNumber(xRateBtcXlm.price, 14, "XLM") : "—"}
+            </span>
+          </span>
+          <button
+            type="button"
+            className="refresh-btn"
+            disabled={loading}
+            onClick={() => void refreshAll()}
+          >
+            {loading ? "Refreshing..." : "Refresh Live"}
+          </button>
+        </div>
       </header>
 
-      {error && <div className="alert-error">{error}</div>}
+      <main>
+        {error && <div className="alert-error">{error}</div>}
 
-      <section className="grid">
-        {ASSETS.map((sym) => {
-          const q = quotes[sym];
-          const isSelected = sym === selectedAsset;
-          return (
+        {/* Selectable Live Asset Strip */}
+        <section className="asset-grid" aria-label="Live PulseGuard feeds">
+          {ASSETS.map((sym) => {
+            const q = quotes[sym];
+            const isSelected = sym === selectedAsset;
+            return (
+              <button
+                key={sym}
+                type="button"
+                className={isSelected ? "asset-card asset-card-active" : "asset-card"}
+                onClick={() => {
+                  setSelectedAsset(sym);
+                  setCustomSimResult(null);
+                }}
+              >
+                <div className="asset-top">
+                  <span className="ticker">{sym}/USD</span>
+                  <span className={q ? (q.circuitOpen ? "pill-danger-sm" : "pill-ok-sm") : "pill-idle"}>
+                    {q ? (q.circuitOpen ? q.tripReason : "HEALTHY") : "..."}
+                  </span>
+                </div>
+                <div className="price-main num">
+                  {q ? formatFixedPrice(q.price, q.decimals) : "Loading..."}
+                </div>
+                <div className="asset-foot">
+                  <span>
+                    {sym === "EURC" ? "FX Peg" : "Quorum"}{" "}
+                    <strong className="num">{q ? `${q.healthyCount}/${q.configuredCount}` : "—"}</strong>
+                  </span>
+                  <span>
+                    Spread{" "}
+                    <strong className="num">{q ? `${(q.spreadBps / 100).toFixed(2)}%` : "—"}</strong>
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </section>
+
+        {/* Single Core 3-Tab Guided Lab */}
+        <section className="panel panel-highlight">
+          <div className="tab-bar" role="tablist" aria-label="PulseGuard interactive lab">
             <button
-              key={sym}
-              className={`card ${isSelected ? "card-active" : ""}`}
-              onClick={() => {
-                setSelectedAsset(sym);
-                setSimResult(null);
-                setSimLabel(null);
-              }}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "feeds"}
+              className={activeTab === "feeds" ? "tab-btn tab-btn-active" : "tab-btn"}
+              onClick={() => setActiveTab("feeds")}
             >
-              <div className="card-top">
-                <span className="ticker">{sym}/USD</span>
-                <span className={`status-pill ${q?.circuitOpen ? "pill-danger" : "pill-ok"}`}>
-                  {q ? (q.circuitOpen ? `TRIPPED: ${q.tripReason}` : "HEALTHY") : "..."}
-                </span>
-              </div>
-              <div className="price-main">
-                {q ? formatFixedPrice(q.price, q.decimals) : "Loading..."}
-              </div>
-              <div className="card-foot">
-                <span>
-                  Quorum: <strong>{q ? `${q.healthyCount}/${q.configuredCount}` : "-"}</strong>
-                </span>
-                <span>
-                  Spread: <strong>{q ? `${(q.spreadBps / 100).toFixed(2)}%` : "-"}</strong>
-                </span>
-              </div>
+              1. Live Feeds &amp; Proof
             </button>
-          );
-        })}
-      </section>
-
-      <section className="strip-grid">
-        <div className="strip-card">
-          <span className="muted">Blend v2 SAC · USDC</span>
-          <strong className="num">
-            {sacUsdcPrice ? formatFixedPrice(sacUsdcPrice.price, 14) : "..."}
-          </strong>
-          <span className="mono tiny">{USDC_SAC_TESTNET.slice(0, 10)}...{USDC_SAC_TESTNET.slice(-6)}</span>
-        </div>
-        <div className="strip-card">
-          <span className="muted">Blend v2 SAC · XLM</span>
-          <strong className="num">
-            {sacXlmPrice ? formatFixedPrice(sacXlmPrice.price, 14) : "..."}
-          </strong>
-          <span className="mono tiny">{XLM_SAC_TESTNET.slice(0, 10)}...{XLM_SAC_TESTNET.slice(-6)}</span>
-        </div>
-        <div className="strip-card">
-          <span className="muted">Cross-Rate · x_last_price(BTC, XLM)</span>
-          <strong className="num">
-            {xRateBtcXlm ? formatFixedNumber(xRateBtcXlm.price, 14, "XLM") : "..."}
-          </strong>
-          <span className="tiny muted">Derived on-chain via I256</span>
-        </div>
-      </section>
-
-      {activeQuote && (
-        <section className="panel">
-          <div className="panel-head">
-            <h2>Live Tri-Oracle Telemetry — {selectedAsset}/USD</h2>
-            <span className="muted">Normalized to 14 decimals (Blend v2.1 / SEP-40 standard)</span>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "yieldblox"}
+              className={activeTab === "yieldblox" ? "tab-btn tab-btn-active" : "tab-btn"}
+              onClick={() => setActiveTab("yieldblox")}
+            >
+              2. Replay $10.8M YieldBlox
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "attacks"}
+              className={activeTab === "attacks" ? "tab-btn tab-btn-active" : "tab-btn"}
+              onClick={() => setActiveTab("attacks")}
+            >
+              3. Try to Break It (5 Attacks)
+            </button>
           </div>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Provider</th>
-                  <th>Status</th>
-                  <th>Normalized Price</th>
-                  <th>Age</th>
-                  <th>Contract</th>
-                </tr>
-              </thead>
-              <tbody>
-                {activeQuote.readings.map((r) => (
-                  <tr key={r.label}>
-                    <td>{SOURCE_NAMES[r.label] ?? r.label}</td>
-                    <td>
-                      <span
-                        className={`status-pill ${r.status === "Healthy" ? "pill-ok" : "pill-danger"}`}
+
+          {activeTab === "feeds" && (
+            <div className="tab-body">
+              <div className="why-box">
+                <strong>Why this matters:</strong> Chainlink returns 18-decimal <code>I256</code>{" "}
+                in seconds, RedStone returns <code>U256</code> in milliseconds, and Reflector uses
+                14-decimal SEP-40. PulseGuard normalizes them into one verified on-chain price with
+                strict quorum and spread rules.
+              </div>
+
+              {activeQuote && (
+                <>
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Oracle Provider</th>
+                          <th>Status</th>
+                          <th>Price (14-dec)</th>
+                          <th>Age</th>
+                          <th>Contract</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {activeQuote.readings.map((r) => (
+                          <tr key={r.label}>
+                            <td>{SOURCE_NAMES[r.label] ?? r.label}</td>
+                            <td>
+                              <span
+                                className={r.status === "Healthy" ? "pill-ok-sm" : "pill-danger-sm"}
+                              >
+                                {r.status}
+                              </span>
+                            </td>
+                            <td className="num">
+                              {formatFixedPrice(r.normalizedPrice, activeQuote.decimals)}
+                            </td>
+                            <td className="num">{formatAgeCompact(r.ageSecs)}</td>
+                            <td className="mono">{shortAddr(r.contract)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {activePolicy && (
+                    <div className="diff-grid spaced-top">
+                      <div className="diff-card">
+                        <span className="muted">Min Quorum</span>
+                        <strong className="num">
+                          {activePolicy.minQuorum} / {activeQuote.configuredCount}
+                        </strong>
+                      </div>
+                      <div className="diff-card">
+                        <span className="muted">Max Spread</span>
+                        <strong className="num">
+                          {(activePolicy.maxDeviationBps / 100).toFixed(2)}% (±
+                          {(activePolicy.maxDeviationBps / 200).toFixed(2)}%)
+                        </strong>
+                      </div>
+                      <div className="diff-card">
+                        <span className="muted">Live TWAP (5 snaps)</span>
+                        <strong className="num">
+                          {activeTwap ? formatFixedPrice(activeTwap, 14) : "—"}
+                        </strong>
+                      </div>
+                      <div className="diff-card">
+                        <span className="muted">Hard Price Bounds</span>
+                        <strong className="num">
+                          {activePolicy.minPrice > 0n
+                            ? `${formatFixedPrice(activePolicy.minPrice, 14)} – ${formatFixedPrice(activePolicy.maxPrice, 14)}`
+                            : "Median Guard"}
+                        </strong>
+                      </div>
+                    </div>
+                  )}
+
+                  {testnet && (
+                    <div className="cta-bar spaced-top">
+                      <button
+                        type="button"
+                        className="btn btn-cta"
+                        disabled={recordLoading}
+                        onClick={() => void handleRecordLiveQuote()}
                       >
-                        {r.status}
+                        {recordLoading
+                          ? "Submitting Testnet Proof..."
+                          : `Record Live ${selectedAsset} Proof On-Chain (Testnet)`}
+                      </button>
+                      <span className="muted">
+                        Uses a disposable Friendbot gas sponsor — emits a real{" "}
+                        <code>QuoteRecorded</code> event.
                       </span>
-                    </td>
-                    <td className="num">{formatFixedPrice(r.normalizedPrice, activeQuote.decimals)}</td>
-                    <td className="num">{r.ageSecs}s</td>
-                    <td className="mono">
-                      {r.contract.slice(0, 8)}...{r.contract.slice(-6)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                    </div>
+                  )}
 
-          {activePolicy && (
-            <div className="policy-strip">
-              <div className="policy-item">
-                <span className="muted">Min Quorum</span>
-                <strong className="num">{activePolicy.minQuorum} / {activeQuote.configuredCount}</strong>
+                  {recordTxHash && (
+                    <div className="alert-ok">
+                      Live <code>record_quote({selectedAsset})</code> confirmed on Stellar Testnet:{" "}
+                      <a
+                        className="inline-link"
+                        href={`https://stellar.expert/explorer/testnet/tx/${recordTxHash}`}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        {shortAddr(recordTxHash)} ↗
+                      </a>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+          {activeTab === "yieldblox" && (
+            <div className="tab-body">
+              <div className="why-box">
+                <strong>Why this matters:</strong> In Feb 2026, a single thin-liquidity oracle
+                spiked ~100× and drained ~$10.8M from a Blend v2 pool. Adjust the collateral and
+                spoofed price below to run the real <code>GuardedLendingConsumer</code> contract on
+                Stellar Testnet.
               </div>
-              <div className="policy-item">
-                <span className="muted">Max Deviation / Spread</span>
-                <strong className="num">{(activePolicy.maxDeviationBps / 100).toFixed(2)}% (±{(activePolicy.maxDeviationBps / 200).toFixed(2)}%)</strong>
+
+              <div className="control-groups">
+                <div className="field">
+                  <span>Collateral Deposited (USDC SAC)</span>
+                  <div className="chip-row">
+                    {COLLATERAL_PRESETS.map((p) => (
+                      <button
+                        key={p.label}
+                        type="button"
+                        disabled={lendingLoading}
+                        className={collateral7 === p.value ? "amt-chip amt-chip-active" : "amt-chip"}
+                        onClick={() => void refreshYieldBlox(p.value, spoofedPrice14)}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="field">
+                  <span>Attack Spike on 1 Oracle Source</span>
+                  <div className="chip-row">
+                    {SPIKE_PRESETS.map((p) => (
+                      <button
+                        key={p.label}
+                        type="button"
+                        disabled={lendingLoading}
+                        className={spoofedPrice14 === p.value ? "amt-chip amt-chip-active" : "amt-chip"}
+                        onClick={() => void refreshYieldBlox(collateral7, p.value)}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
-              <div className="policy-item">
-                <span className="muted">Max Staleness</span>
-                <strong className="num">{activePolicy.maxStalenessSecs}s</strong>
+
+              {lendingLoading && <p className="muted spaced-top">Simulating live on Soroban VM...</p>}
+
+              {yieldBloxDemo && (
+                <div className="diff-grid spaced-top">
+                  <div className="diff-card diff-card-danger">
+                    <span className="muted">Unguarded Single-Oracle Max Borrow</span>
+                    <strong className="num danger-text">
+                      {formatFixedPrice(yieldBloxDemo.unguardedMaxBorrowUsd, yieldBloxDemo.priceDecimals)}
+                    </strong>
+                    <span className="tiny muted">Vulnerable to 1 spoofed feed</span>
+                  </div>
+                  <div className="diff-card diff-card-ok">
+                    <span className="muted">PulseGuard-Protected Max Borrow</span>
+                    <strong className="num ok-text">
+                      {formatFixedPrice(yieldBloxDemo.guardedMaxBorrowUsd, yieldBloxDemo.priceDecimals)}
+                    </strong>
+                    <span className="tiny muted">
+                      {borrowPower ? `${(borrowPower.maxLtvBps / 100).toFixed(0)}% LTV on live USDC` : "Fail-closed safe"}
+                    </span>
+                  </div>
+                  <div className="diff-card diff-card-gold">
+                    <span className="muted">Exploit Prevented On-Chain</span>
+                    <strong className="num gold-text">
+                      {formatFixedPrice(yieldBloxDemo.exploitPreventedUsd, yieldBloxDemo.priceDecimals)}
+                    </strong>
+                    <span className="tiny muted">
+                      Reason: {yieldBloxDemo.circuitOpen ? yieldBloxDemo.tripReason : "Outlier isolated"}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === "attacks" && (
+            <div className="tab-body">
+              <div className="why-box">
+                <strong>Why this matters:</strong> Don&apos;t trust slides — fire 5 real oracle
+                attacks at our deployed Soroban contract right now. Every test simulates live
+                against Testnet feeds and prints the exact VM verdict.
               </div>
-              <div className="policy-item">
-                <span className="muted">Hard Bounds</span>
-                <strong className="num">
-                  {activePolicy.minPrice > 0n ? formatFixedPrice(activePolicy.minPrice, 14) : "Unbounded"}
-                  {" – "}
-                  {activePolicy.maxPrice > 0n ? formatFixedPrice(activePolicy.maxPrice, 14) : "Unbounded"}
-                </strong>
+
+              <div className="callout-row">
+                <div className="attack-summary">
+                  {passedAttacksCount > 0 && (
+                    <span className="pill-gold num">
+                      {passedAttacksCount}/{PULSE_ATTACK_SPECS.length} Defended
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-cta"
+                    disabled={runningAllAttacks || !quotes.BTC}
+                    onClick={() => void handleRunAllAttacks()}
+                  >
+                    {runningAllAttacks ? "Running 5 Live Attacks..." : "Run All 5 Live Attacks"}
+                  </button>
+                </div>
+              </div>
+
+              <div className="attack-list">
+                {PULSE_ATTACK_SPECS.map((spec) => {
+                  const res = attackResults[spec.id];
+                  const isRunning = Boolean(attackRunning[spec.id]);
+                  return (
+                    <div key={spec.id} className="attack-row">
+                      <div className="attack-copy">
+                        <div className="attack-title">{spec.title}</div>
+                        <p className="attack-desc">
+                          <strong>Attack:</strong> {spec.attempt}
+                        </p>
+                        <p className="attack-desc">
+                          <strong>Defense:</strong> {spec.defense}
+                        </p>
+                        {res && (
+                          <div className={res.passed ? "attack-result ok-text" : "attack-result danger-text"}>
+                            <strong>{res.headline}</strong> ·{" "}
+                            <span className="num">{res.elapsedMs} ms</span>
+                            <pre className="vm-trace">{`call:   ${res.rpcMethod}(${res.rpcInputSummary})
+result: ${res.rawVmResponse}`}</pre>
+                          </div>
+                        )}
+                      </div>
+                      <div className="attack-action">
+                        {res && (
+                          <span className={res.passed ? "pill-ok-sm" : "pill-danger-sm"}>
+                            {res.passed ? "Blocked" : "Check"}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-glass btn-sm"
+                          disabled={isRunning || runningAllAttacks || !quotes.BTC}
+                          onClick={() => void handleRunAttack(spec.id)}
+                        >
+                          {isRunning ? "Testing..." : res ? "Re-run" : "Test"}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
         </section>
-      )}
 
-      <section className="panel attack-panel">
-        <div className="panel-head">
-          <h2>On-Chain Attack Simulator (Read-Only)</h2>
-          <span className="muted">
-            Executes live <code>simulate_attack()</code> / <code>simulate_multi_attack()</code> on
-            Stellar Testnet
-          </span>
-        </div>
-
-        <div className="preset-row">
-          <button
-            className="btn-secondary"
-            disabled={simLoading || !activeQuote}
-            onClick={() => void runAttackSimulation("spike")}
-          >
-            1. 100× YieldBlox Spike (1 Oracle)
-          </button>
-          <button
-            className="btn-danger"
-            disabled={simLoading || !activeQuote}
-            onClick={() => void runAttackSimulation("multi")}
-          >
-            2. 2-Oracle Quorum Loss (Trip Breaker)
-          </button>
-          <button
-            className="btn-warning"
-            disabled={simLoading || !quotes.USDC}
-            onClick={() => void runAttackSimulation("depeg")}
-          >
-            3. USDC $0.50 Depeg Crash
-          </button>
-          <button
-            className="btn-secondary"
-            disabled={simLoading || !activeQuote}
-            onClick={() => void runAttackSimulation("stale")}
-          >
-            4. Stale Feed Freeze
-          </button>
-        </div>
-
-        <div className="controls">
-          <label>
-            Target Oracle (Single-Source Modes)
-            <select
-              value={attackTargetIdx}
-              onChange={(e) => setAttackTargetIdx(Number(e.target.value))}
-            >
-              <option value={0}>0 · Chainlink Proxy</option>
-              <option value={1}>1 · RedStone Multi-Feed</option>
-              <option value={2}>2 · Reflector SEP-40</option>
-            </select>
-          </label>
-          <label>
-            Spike Multiplier (×)
-            <input
-              type="number"
-              min="2"
-              max="1000"
-              value={attackMultiplier}
-              onChange={(e) => setAttackMultiplier(e.target.value)}
-            />
-          </label>
-          <button
-            className="btn-secondary"
-            disabled={simLoading || !activeQuote}
-            onClick={() => void runAttackSimulation("spike")}
-          >
-            {simLoading ? "Simulating..." : `Run Custom ${attackMultiplier}× Spike`}
-          </button>
-        </div>
-
-        {simResult && (
-          <div className="sim-box">
-            {simLabel && <div className="sim-label">{simLabel}</div>}
-            <div className="sim-verdict">
-              <span className={`status-pill ${simResult.circuitOpen ? "pill-danger" : "pill-ok"}`}>
-                {simResult.circuitOpen
-                  ? `CIRCUIT TRIPPED (${simResult.tripReason}) — SEP-40 RETURNS None`
-                  : `ATTACK ISOLATED — MEDIAN SAFE (${simResult.healthyCount}/${simResult.configuredCount} QUORUM)`}
-              </span>
-              <strong className="num">
-                Output Price: {simResult.circuitOpen ? "None (fail-closed)" : formatFixedPrice(simResult.price, simResult.decimals)}
-              </strong>
+        {/* Single Collapsible Developer Drawer */}
+        <details className="dev-drawer">
+          <summary>
+            For Developers: Custom Spike Simulator, Drop-In SEP-40 Code &amp; Verified On-Chain Proofs
+          </summary>
+          <div className="dev-body">
+            <h3>Custom Single-Oracle Spike Simulator ({selectedAsset}/USD)</h3>
+            <div className="controls">
+              <label>
+                Target Oracle Source
+                <select
+                  value={customTargetIdx}
+                  onChange={(e) => setCustomTargetIdx(Number(e.target.value))}
+                >
+                  {(activeQuote?.readings ?? []).map((r, idx) => (
+                    <option key={r.label} value={idx}>
+                      {idx} · {SOURCE_NAMES[r.label] ?? r.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Spike Multiplier (×)
+                <input
+                  type="number"
+                  min="2"
+                  max="1000"
+                  value={customMultiplier}
+                  onChange={(e) => setCustomMultiplier(e.target.value)}
+                />
+              </label>
+              <button
+                type="button"
+                className="btn btn-glass"
+                disabled={customSimLoading || !activeQuote}
+                onClick={() => void handleCustomSpike()}
+              >
+                {customSimLoading ? "Simulating..." : `Simulate ${customMultiplier}× Spike`}
+              </button>
             </div>
-            <div className="sim-list">
-              {simResult.readings.map((r) => (
-                <div key={r.label} className="sim-item">
-                  <span>{SOURCE_NAMES[r.label] ?? r.label}</span>
-                  <span className="num">{formatFixedPrice(r.normalizedPrice, simResult.decimals)}</span>
-                  <span className={`status-pill ${r.status === "Healthy" ? "pill-ok" : "pill-danger"}`}>
-                    {r.status}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-      </section>
+            {customSimResult && (
+              <pre className="code-block spaced-top">{`circuit_open: ${customSimResult.circuitOpen} (${customSimResult.tripReason})
+healthy:      ${customSimResult.healthyCount}/${customSimResult.configuredCount}
+output:       ${customSimResult.circuitOpen ? "None (fail-closed)" : formatFixedPrice(customSimResult.price, customSimResult.decimals)}
+sources:      ${customSimResult.readings.map((r) => `${r.label}=${r.status}`).join(", ")}`}</pre>
+            )}
 
-      {yieldBloxDemo && (
-        <section className="panel">
-          <div className="panel-head">
-            <h2>Live Anti-YieldBlox Lending Consumer (Blend v2 SAC Demo)</h2>
-            <span className="muted">
-              1,000,000 USDC collateral (75% max LTV) vs $100 spoofed oracle spike on Testnet
-            </span>
-          </div>
-          <div className="strip-grid">
-            <div className="strip-card">
-              <span className="muted">Unguarded Single-Oracle Max Borrow</span>
-              <strong className="num danger-text">
-                {formatFixedPrice(yieldBloxDemo.unguardedMaxBorrowUsd, yieldBloxDemo.priceDecimals)}
-              </strong>
-            </div>
-            <div className="strip-card">
-              <span className="muted">PulseGuard-Protected Max Borrow</span>
-              <strong className="num ok-text">
-                {formatFixedPrice(yieldBloxDemo.guardedMaxBorrowUsd, yieldBloxDemo.priceDecimals)}
-              </strong>
-            </div>
-            <div className="strip-card">
-              <span className="muted">Exploit Prevented On-Chain</span>
-              <strong className="num gold-text">
-                {formatFixedPrice(yieldBloxDemo.exploitPreventedUsd, yieldBloxDemo.priceDecimals)}
-              </strong>
-            </div>
-          </div>
-        </section>
-      )}
-
-      <section className="panel">
-        <h2>Drop-In SEP-40 Integration (Blend v2.1 / Templar / DeFindex)</h2>
-        <pre className="code-block">{`// Zero contract rewrites: point Blend v2 PoolOracle at PulseGuard (supports Asset::Stellar SAC!)
-let sep40 = Sep40Client::new(&env, &pulseguard_contract_id);
+            <div className="dev-section-divider">
+              <h3>Drop-In SEP-40 Integration (Blend v2.1 / Templar / DeFindex)</h3>
+              <pre className="code-block">{`let sep40 = Sep40Client::new(&env, &pulseguard_contract_id);
 let price_data = sep40
     .lastprice(&Asset::Stellar(usdc_sac_address))
     .expect("fail-closed: circuit breaker tripped");
 let twap_5 = sep40.twap(&Asset::Stellar(usdc_sac_address), &5);`}</pre>
-      </section>
+            </div>
+
+            <div className="dev-section-divider">
+              <h3>Verified Live QuoteRecorded Transactions (Testnet)</h3>
+              <div className="proof-pills">
+                {VERIFIED_QUOTES.map((v) => (
+                  <a
+                    key={v.label}
+                    className="pill-link"
+                    href={`https://stellar.expert/explorer/testnet/tx/${v.tx}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {v.label}: {shortAddr(v.tx)} ↗
+                  </a>
+                ))}
+              </div>
+            </div>
+          </div>
+        </details>
+      </main>
+
+      <footer className="trust-footer">
+        <div className="formal-strip">
+          14 Rust Tests · 512 Fuzz Cases · 7 Kani Formal Proofs · 4 Z3 SMT Theorems · MIT Open Source
+        </div>
+        <div className="footer-links">
+          <a href="https://github.com/NunaLabsDev/pulseguard" target="_blank" rel="noreferrer">
+            GitHub ↗
+          </a>
+          <a
+            href={`https://lab.stellar.org/r/testnet/contract/${env.VITE_CONTRACT_ID}`}
+            target="_blank"
+            rel="noreferrer"
+          >
+            PulseGuard Contract ↗
+          </a>
+          <a
+            href={`https://lab.stellar.org/r/testnet/contract/${env.VITE_LENDING_DEMO_CONTRACT_ID}`}
+            target="_blank"
+            rel="noreferrer"
+          >
+            Lending Demo ↗
+          </a>
+          <a href="https://dex.astronuna.com" target="_blank" rel="noreferrer">
+            AstroDex (Live Consumer) ↗
+          </a>
+          <a href="https://clearrail.pages.dev" target="_blank" rel="noreferrer">
+            ClearRail ↗
+          </a>
+        </div>
+      </footer>
     </div>
   );
 }

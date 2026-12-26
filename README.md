@@ -34,8 +34,9 @@
 | **Upstream: Chainlink Proxy (18-dec)** | `CBUF6IADAWPWIDWRTHJNINKXHG2UTIQ6TU2F2HRAXWAI7OT3KJPKK6O4` |
 | **Upstream: RedStone Multi-Feed** | `CBIHT4HVRIT5OMVLSXZ44J2ZAXYBDDGOSCN3LTN2DOC6SWHDS5IP6BK3` |
 | **Upstream: Reflector External** | `CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63` |
-| **Registered Live Assets (6)** | `BTC/USD`, `ETH/USD`, `XLM/USD`, `USDC/USD` *(`[$0.90, $1.10]`)*, `Stellar(XLM_SAC)`, `Stellar(USDC_SAC)` |
-| **Live Web Dashboard** | `https://pulseguard.pages.dev` *(strict CSP, zero `'unsafe-inline'`, 4-preset attack simulator + Blend demo + live `record_quote`)* |
+| **Upstream: Reflector FX** | `CCSSOHTBL3LEWUCBBEB5NJFC2OKFRC74OWEIJIZLRJBGAAU4VMU5NV4W` |
+| **Registered Live Assets (7)** | `BTC/USD`, `ETH/USD`, `XLM/USD`, `USDC/USD` *(`[$0.90, $1.10]`)*, `EURC/USD` *(Crypto vs Live FX Peg, `[$0.85, $1.35]`)*, `Stellar(XLM_SAC)`, `Stellar(USDC_SAC)` |
+| **Live Web Dashboard** | `https://pulseguard.pages.dev` *(strict CSP, zero `'unsafe-inline'`, 3-tab guided lab: Live Feeds, YieldBlox Replay & 5 Live VM Attacks)* |
 | **Stellar Lab Explorer** | `https://lab.stellar.org/r/testnet/contract/CCBD6OXCNZ7UGRG2PA6UDTK2GXT64FUTGLBGPR3TIPE4KL3RVOOFLOX5` |
 
 ### Verified On-Chain `QuoteRecorded` Transaction Hashes (v0.2.0 Testnet)
@@ -43,6 +44,7 @@
 - **ETH/USD:** `02630955d59b10f10f944d89137316e3d002b2208ada84d2ceebf0610e393a6c`
 - **XLM/USD:** `971c3d634cb2a1392d0779a564cce87bdc1d1c6093732904d44d23de1047f426`
 - **USDC/USD:** `99c561122909752ab87327098c2f75950157c86c901a3ce8cbefeaa7f57f3058`
+- **EURC/USD (Crypto vs Live FX Peg):** `b14d4398296256030ae5d8b4287281460b903a035698b2c5356f9216e7c15d28` *(registered via `000696cf...f2f92`)*
 - **Stellar(XLM_SAC):** `87e93cfa772ccd355249193462f2d6b7297d133b0f8d90baeaeb7e7dfa28e6fd`
 - **Stellar(USDC_SAC):** `589bb5b5ce641d2aae2c9d2bc051c910231d15cc1db79ea736ae5103bcde2eb8`
 
@@ -73,10 +75,10 @@ Proves **7 bit-precise Kani harnesses** over `crates/pulseguard-math` (piecewise
 ./scripts/verify-live.sh
 ```
 Runs read-only Testnet simulations (`--send=no`) with Python assertions checking:
-- `version == 2`, `decimals == 14`, `resolution == 300`, `base == {"Other":"USD"}`, `assets >= 6`.
-- Live `guarded_quote` & `lastprice` for `BTC`, `ETH`, `XLM`, `USDC`, `Stellar(XLM_SAC)`, `Stellar(USDC_SAC)`.
+- `version == 2`, `decimals == 14`, `resolution == 300`, `base == {"Other":"USD"}`, `assets >= 7`.
+- Live `guarded_quote` & `lastprice` for `BTC`, `ETH`, `XLM`, `USDC`, `EURC` (Crypto vs FX), `Stellar(XLM_SAC)`, `Stellar(USDC_SAC)`.
 - Live `twap` and `x_last_price(BTC, XLM)`.
-- 100× single-oracle spike isolated (`circuit_open == false`, `Outlier`), 2-oracle quorum loss trips breaker (`circuit_open == true`), USDC `$0.50` depeg hits `OutOfBounds`.
+- 100× single-oracle spike isolated (`circuit_open == false`, `Outlier`), 2-oracle quorum loss trips breaker (`circuit_open == true`), USDC `$0.50` depeg hits `OutOfBounds`, EURC `$0.70` vs FX trips `circuit_open == true`.
 - Live `GuardedLendingConsumer.check_borrow_power` + `simulate_yieldblox_comparison` exploit prevention.
 
 ### 4. Run the Web Dashboard Locally

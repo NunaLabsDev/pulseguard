@@ -62,12 +62,12 @@ assert int(sys.argv[2]) == 14, f"expected decimals 14, got {sys.argv[2]}"
 assert int(sys.argv[3]) == 300, f"expected resolution 300, got {sys.argv[3]}"
 assert json.loads(sys.argv[4]) == {"Other": "USD"}, f"unexpected base: {sys.argv[4]}"
 assets = json.loads(sys.argv[5])
-assert len(assets) >= 6, f"expected >=6 assets (incl. SAC keys), got {len(assets)}"
+assert len(assets) >= 7, f"expected >=7 assets (incl. EURC & SAC keys), got {len(assets)}"
 PY
 
 echo ""
-echo "2) Live Tri-Oracle Guarded Quotes (Chainlink 18-dec + RedStone + Reflector):"
-for sym in BTC ETH XLM USDC; do
+echo "2) Live Multi-Oracle Guarded Quotes (BTC/ETH/XLM/USDC Tri-Oracle + EURC Crypto-vs-FX Peg):"
+for sym in BTC ETH XLM USDC EURC; do
   Q="$(invoke_ro "$CONTRACT_ID" guarded_quote --asset "{\"Other\":\"$sym\"}")"
   LP="$(invoke_ro "$CONTRACT_ID" lastprice --asset "{\"Other\":\"$sym\"}")"
   echo "   $sym/USD -> $LP"
@@ -133,6 +133,14 @@ python3 - "$S3" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1])
 assert d["readings"][2]["status"] == "OutOfBounds"
+PY
+
+S4="$(invoke_ro "$CONTRACT_ID" simulate_attack --asset '{"Other":"EURC"}' --source_idx 0 --spoofed_price 70000000000000 --spoofed_age_secs 5)"
+echo "   \$0.70 EURC vs FX depeg (2/2 quorum):   $(summarize "$S4")"
+python3 - "$S4" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["circuit_open"] is True and d["readings"][0]["status"] == "OutOfBounds"
 PY
 
 if [[ -n "$DEMO_ID" ]]; then

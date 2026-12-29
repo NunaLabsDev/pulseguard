@@ -119,6 +119,7 @@ pub struct AttackOverride {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DataKey {
     Admin,
+    PendingAdmin,
     Paused,
     Decimals,
     Resolution,

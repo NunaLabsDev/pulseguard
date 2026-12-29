@@ -673,3 +673,68 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn two_step_admin_handover_requires_proposed_admin_auth() {
+    let env = Env::default();
+    let (client, _admin, _cl, _rs, _rf, _id) = setup_tri_oracle(&env);
+    let new_admin = Address::generate(&env);
+
+    env.mock_all_auths();
+    client.propose_admin(&new_admin);
+    assert_eq!(client.pending_admin(), Some(new_admin.clone()));
+
+    client.accept_admin();
+    assert_eq!(client.pending_admin(), None);
+
+    // Calling set_paused succeeds under the new admin (auth mocked).
+    client.set_paused(&true);
+    assert!(client.is_paused());
+}
+
+#[test]
+fn prices_filters_stale_history_and_twap_weights_by_duration() {
+    let env = Env::default();
+    let (client, _admin, _cl, _rs, _rf, _id) = setup_tri_oracle(&env);
+    let asset = Asset::Other(symbol_short!("BTC"));
+
+    // Seed PriceHistory directly with 1 stale snapshot + 3 fresh snapshots with uneven intervals:
+    // t=1_797_630_000 (age=1000s > 600s, STALE) price=999
+    // t=1_797_630_700 (age=300s) price=100  -> holds for 200s
+    // t=1_797_630_900 (age=100s) price=200  -> holds for 100s
+    // t=1_797_631_000 (age=0s)   price=500
+    // Expected TWAP = (100 * 200 + 200 * 100) / (200 + 100) = 40_000 / 300 = 133
+    let history = soroban_sdk::vec![
+        &env,
+        PriceData {
+            price: 999,
+            timestamp: 1_797_630_000,
+        },
+        PriceData {
+            price: 100,
+            timestamp: 1_797_630_700,
+        },
+        PriceData {
+            price: 200,
+            timestamp: 1_797_630_900,
+        },
+        PriceData {
+            price: 500,
+            timestamp: 1_797_631_000,
+        },
+    ];
+    env.as_contract(&client.address, || {
+        env.storage().persistent().set(
+            &crate::types::DataKey::PriceHistory(asset.clone()),
+            &history,
+        );
+    });
+
+    let recent = client.prices(&asset, &10).expect("prices must be Some");
+    assert_eq!(recent.len(), 3); // stale 999 entry excluded
+    assert_eq!(recent.get(0).unwrap().price, 500);
+    assert_eq!(recent.get(2).unwrap().price, 100);
+
+    let twap = client.twap(&asset, &10).expect("twap must be Some");
+    assert_eq!(twap, 133);
+}

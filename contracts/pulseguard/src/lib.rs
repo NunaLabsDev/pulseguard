@@ -243,11 +243,40 @@ impl PulseGuardContract {
         Ok(())
     }
 
-    /// Transfers administrative control to a new address (e.g. 2-of-3 multisig).
+    /// Transfers administrative control immediately (requires both current admin and `new_admin`
+    /// auth so a typo can never permanently brick governance).
     pub fn transfer_admin(env: Env, new_admin: Address) -> Result<(), PulseError> {
         require_admin(&env)?;
+        new_admin.require_auth();
+        env.storage().instance().remove(&DataKey::PendingAdmin);
         env.storage().instance().set(&DataKey::Admin, &new_admin);
         Ok(())
+    }
+
+    /// Initiates a 2-step admin handover (`propose_admin` -> `accept_admin`).
+    pub fn propose_admin(env: Env, new_admin: Address) -> Result<(), PulseError> {
+        require_admin(&env)?;
+        env.storage()
+            .instance()
+            .set(&DataKey::PendingAdmin, &new_admin);
+        Ok(())
+    }
+
+    /// Completes a 2-step admin handover; must be authorized by the proposed admin.
+    pub fn accept_admin(env: Env) -> Result<(), PulseError> {
+        let pending: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .ok_or(PulseError::Unauthorized)?;
+        pending.require_auth();
+        env.storage().instance().remove(&DataKey::PendingAdmin);
+        env.storage().instance().set(&DataKey::Admin, &pending);
+        Ok(())
+    }
+
+    pub fn pending_admin(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::PendingAdmin)
     }
 
     /// Returns the PulseGuard contract version.
@@ -379,11 +408,13 @@ impl PulseGuardContract {
         if records == 0 || Self::is_paused(env.clone()) {
             return None;
         }
-        let _cfg = read_asset_config(&env, &asset).ok()?;
+        let cfg = read_asset_config(&env, &asset).ok()?;
         let live = Self::guarded_quote(env.clone(), asset.clone()).ok()?;
         if live.circuit_open || live.price <= 0 {
             return None;
         }
+        let now = env.ledger().timestamp();
+        let max_age = cfg.policy.max_staleness_secs;
         let history_key = DataKey::PriceHistory(asset.clone());
         if let Some(history) = env
             .storage()
@@ -395,15 +426,20 @@ impl PulseGuardContract {
                 .extend_ttl(&history_key, TTL_THRESHOLD, TTL_EXTEND_TO);
             let len = history.len();
             if len > 0 {
-                let take = if records < len { records } else { len };
-                let start = len - take;
                 let mut out: Vec<PriceData> = Vec::new(&env);
-                for i in (start..len).rev() {
+                for i in (0..len).rev() {
+                    if out.len() >= records {
+                        break;
+                    }
                     if let Some(item) = history.get(i) {
-                        out.push_back(item);
+                        if now.saturating_sub(item.timestamp) <= max_age {
+                            out.push_back(item);
+                        }
                     }
                 }
-                return Some(out);
+                if !out.is_empty() {
+                    return Some(out);
+                }
             }
         }
         let mut out = Vec::new(&env);
@@ -414,13 +450,32 @@ impl PulseGuardContract {
         Some(out)
     }
 
-    /// Reflector SEP-40 extension `twap`: time-weighted average over up to `records` recent
-    /// guarded snapshots (fails closed with `None` if paused, delisted, or circuit open).
+    /// Reflector SEP-40 extension `twap`: true time-weighted average over up to `records` recent
+    /// fresh guarded snapshots (newest-first from `prices()`). Falls back to arithmetic mean only
+    /// when timestamps are identical (`total_dt == 0`).
     pub fn twap(env: Env, asset: Asset, records: u32) -> Option<i128> {
         let items = Self::prices(env, asset, records)?;
         let count = items.len();
         if count == 0 {
             return None;
+        }
+        if count == 1 {
+            return items.get(0).map(|p| p.price);
+        }
+        let mut weighted_sum: i128 = 0;
+        let mut total_dt: i128 = 0;
+        for i in 0..(count - 1) {
+            let newer = items.get(i)?;
+            let older = items.get(i + 1)?;
+            let dt = newer.timestamp.saturating_sub(older.timestamp) as i128;
+            if dt > 0 {
+                let term = older.price.checked_mul(dt)?;
+                weighted_sum = weighted_sum.checked_add(term)?;
+                total_dt = total_dt.checked_add(dt)?;
+            }
+        }
+        if total_dt > 0 {
+            return weighted_sum.checked_div(total_dt);
         }
         let mut sum: i128 = 0;
         for rec in items.iter() {
